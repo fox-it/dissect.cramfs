@@ -1,8 +1,20 @@
 from __future__ import annotations
 
+import io
 from typing import BinaryIO
 
+import pytest
+
 from dissect.cramfs.cramfs import CramFS, c_cramfs
+
+
+def numbered_chunks(size: int) -> bytes:
+    """Return the content of ``multi.bin``: 1 KiB chunks that each start with their number."""
+    chunks = [
+        (b"chunk %05d " % i).ljust(1023, b"abcdefghijklmnopqrstuvwxyz"[i % 26 : i % 26 + 1]) + b"\n"
+        for i in range(size // 1024 + 1)
+    ]
+    return b"".join(chunks)[:size]
 
 
 def test_cramfs(cramfs: BinaryIO) -> None:
@@ -124,3 +136,34 @@ def test_holecramfs(holecramfs: BinaryIO) -> None:
     assert dev_file.major == 69
     assert dev_file.minor == 69
     assert dev_file.data_offset == 0
+
+
+def test_paddedcramfs(paddedcramfs: BinaryIO) -> None:
+    cramfs = CramFS(paddedcramfs)
+    assert cramfs.sb.magic == c_cramfs.CRAMFS_MAGIC
+    assert cramfs.sb.size == 4096
+    assert cramfs.sb.signature == b"Compressed ROMFS"
+    assert cramfs.root.offset == 512 + 64
+    assert sorted(cramfs.root.listdir().keys()) == ["dev", "dir", "link", "multi.bin", "small.txt"]
+
+    file = cramfs.get("small.txt")
+    assert file.is_file()
+    assert file.size == 6
+    assert file.open().read() == b"hello\n"
+
+    file = cramfs.get("multi.bin")
+    assert file.size == 100000
+    assert file.open().read() == numbered_chunks(100000)
+
+    assert cramfs.get("/dir/sub/nested.txt").open().read() == b"nested\n"
+    assert cramfs.get("link").link == "dir/sub/nested.txt"
+
+    dev_file = cramfs.get("/dev/console")
+    assert dev_file.is_character_device()
+    assert dev_file.major == 5
+    assert dev_file.minor == 1
+
+
+def test_invalid_magic() -> None:
+    with pytest.raises(ValueError, match="Invalid CramFS filesystem"):
+        CramFS(io.BytesIO(b"\x00" * 4096))

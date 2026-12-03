@@ -27,12 +27,19 @@ class CramFS:
     """
 
     def __init__(self, fh: BinaryIO):
-        fh.seek(0)
         self.fh = fh
-        self.sb = c_cramfs.cramfs_super_block(fh)
 
-        if self.sb.magic != c_cramfs.CRAMFS_MAGIC:
+        # Like the kernel, also look for the superblock after 512 bytes of padding (``mkcramfs -p``), which leaves
+        # room for boot code. All offsets in the image stay relative to the start of the image, padding included.
+        for offset in (0, 512):
+            fh.seek(offset)
+            if int.from_bytes(fh.read(4), "little") == c_cramfs.CRAMFS_MAGIC:
+                break
+        else:
             raise ValueError("Invalid CramFS filesystem")
+
+        fh.seek(offset)
+        self.sb = c_cramfs.cramfs_super_block(fh)
 
         self.root = self.inode((self.sb.root.offset << 2) - 12)
 
