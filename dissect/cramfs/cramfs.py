@@ -151,14 +151,14 @@ class INode:
     @property
     def name(self) -> str:
         """Return the name of this inode."""
-        return self.inode.name.decode().strip("\x00")
+        return self.inode.name.decode(errors="surrogateescape").strip("\x00")
 
     @cached_property
     def link(self) -> str:
         """Return the symlink target."""
         if not self.is_symlink():
             raise NotASymlinkError(f"{self!r} is not a symlink")
-        return self.open().read().decode().strip("\x00")
+        return self.open().read().decode(errors="surrogateescape").strip("\x00")
 
     @cached_property
     def blocks(self) -> list[tuple[int, int]]:

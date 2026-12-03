@@ -32,3 +32,11 @@ def webcramfs() -> Iterator[BinaryIO]:
 @pytest.fixture
 def holecramfs() -> Iterator[BinaryIO]:
     yield from open_file_gz("_data/holecramfs.img.gz")
+
+
+@pytest.fixture
+def latin1cramfs() -> Iterator[BinaryIO]:
+    # An image with a file name and a symlink target that are not valid UTF-8: ``caf\xe9.txt`` (``latin-1\n``),
+    # ``utf8_caf\xc3\xa9.txt`` (``utf-8\n``) and ``link`` pointing to ``caf\xe9.txt``, all as raw bytes. Created with:
+    #   mkfs.cramfs <tree> <file>
+    yield from open_file_gz("_data/latin1cramfs.img.gz")

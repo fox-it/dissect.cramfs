@@ -124,3 +124,18 @@ def test_holecramfs(holecramfs: BinaryIO) -> None:
     assert dev_file.major == 69
     assert dev_file.minor == 69
     assert dev_file.data_offset == 0
+
+
+def test_latin1cramfs(latin1cramfs: BinaryIO) -> None:
+    cramfs = CramFS(latin1cramfs)
+    # Names that are not valid UTF-8 are decoded with surrogate escapes, so the original bytes can be recovered
+    assert sorted(cramfs.root.listdir().keys()) == ["caf\udce9.txt", "link", "utf8_café.txt"]
+    assert "caf\udce9.txt".encode(errors="surrogateescape") == b"caf\xe9.txt"
+
+    assert cramfs.get("caf\udce9.txt").open().read() == b"latin-1\n"
+    assert cramfs.get("utf8_café.txt").open().read() == b"utf-8\n"
+
+    symlink = cramfs.get("link")
+    assert symlink.is_symlink()
+    assert symlink.link == "caf\udce9.txt"
+    assert cramfs.get(symlink.link).open().read() == b"latin-1\n"
