@@ -1,8 +1,14 @@
 from __future__ import annotations
 
-from typing import BinaryIO
+import itertools
+from typing import TYPE_CHECKING, BinaryIO
 
 from dissect.cramfs.cramfs import CramFS, c_cramfs
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    from dissect.cramfs.cramfs import INode
 
 
 def test_cramfs(cramfs: BinaryIO) -> None:
@@ -124,3 +130,35 @@ def test_holecramfs(holecramfs: BinaryIO) -> None:
     assert dev_file.major == 69
     assert dev_file.minor == 69
     assert dev_file.data_offset == 0
+
+
+def test_iterdir_interleaved(cramfs: BinaryIO) -> None:
+    cramfs = CramFS(cramfs)
+
+    # Iterating without touching the entries yields every entry exactly once
+    entries = list(itertools.islice(cramfs.root.iterdir(), 10))
+    assert [entry.name for entry in entries] == ["etc", "home", "usr", "var"]
+
+    # Reading other inodes and file data between two entries does not affect the iteration
+    def walk(node: INode, path: str) -> Iterator[str]:
+        for entry in node.iterdir():
+            entry_path = f"{path}/{entry.name}"
+            yield entry_path
+            if entry.is_dir():
+                yield from walk(entry, entry_path)
+            elif entry.is_file():
+                entry.open().read()
+
+    assert list(itertools.islice(walk(cramfs.root, ""), 20)) == [
+        "/etc",
+        "/etc/hostname",
+        "/home",
+        "/home/user",
+        "/home/user/.bashrc",
+        "/usr",
+        "/usr/bin",
+        "/usr/bin/ls",
+        "/var",
+        "/var/log",
+        "/var/log/access.log",
+    ]

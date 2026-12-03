@@ -221,9 +221,14 @@ class INode:
         if not self.is_dir():
             raise NotADirectoryError(f"{self!r} is not a directory")
 
-        self.fs.fh.seek(self.data_offset)
-        while (offset := self.fs.fh.tell()) != self.data_offset + self.size:
-            yield self.fs.inode(offset)
+        # Track the position locally, the file handle is shared with every other read on the filesystem
+        offset = self.data_offset
+        end = self.data_offset + self.size
+        while offset < end:
+            inode = self.fs.inode(offset)
+            # An inode header is 12 bytes, followed by the name padded to a multiple of 4 bytes
+            offset += 12 + inode.inode.namelen * 4
+            yield inode
 
     def open(self) -> BlockStream | RangeStream:
         """Return a file-like object for reading."""
