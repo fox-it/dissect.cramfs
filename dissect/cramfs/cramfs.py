@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, BinaryIO
 
 from dissect.util.stream import AlignedStream, RangeStream
 
-from dissect.cramfs.c_cramfs import c_cramfs
+from dissect.cramfs.c_cramfs import c_cramfs, c_cramfs_be
 from dissect.cramfs.exception import (
     FileNotFoundError,
     NotADirectoryError,
@@ -29,10 +29,18 @@ class CramFS:
     def __init__(self, fh: BinaryIO):
         fh.seek(0)
         self.fh = fh
-        self.sb = c_cramfs.cramfs_super_block(fh)
 
-        if self.sb.magic != c_cramfs.CRAMFS_MAGIC:
+        # The byte order of the image follows from the magic
+        magic = fh.read(4)
+        if int.from_bytes(magic, "little") == c_cramfs.CRAMFS_MAGIC:
+            self.c_cramfs = c_cramfs
+        elif int.from_bytes(magic, "big") == c_cramfs.CRAMFS_MAGIC:
+            self.c_cramfs = c_cramfs_be
+        else:
             raise ValueError("Invalid CramFS filesystem")
+
+        fh.seek(0)
+        self.sb = self.c_cramfs.cramfs_super_block(fh)
 
         self.root = self.inode((self.sb.root.offset << 2) - 12)
 
@@ -100,7 +108,7 @@ class INode:
     def inode(self) -> c_cramfs.cramfs_inode:
         """Return the inode header."""
         self.fs.fh.seek(self.offset)
-        return c_cramfs.cramfs_inode(self.fs.fh)
+        return self.fs.c_cramfs.cramfs_inode(self.fs.fh)
 
     @property
     def mode(self) -> int:
@@ -168,7 +176,7 @@ class INode:
         self.fs.fh.seek(self.data_offset)
         num_blocks = ((self.size + c_cramfs.CRAMFS_BLOCK_SIZE) - 1) // c_cramfs.CRAMFS_BLOCK_SIZE
         prev = self.data_offset + num_blocks * 4
-        for offset in c_cramfs.uint32[num_blocks](self.fs.fh):
+        for offset in self.fs.c_cramfs.uint32[num_blocks](self.fs.fh):
             result.append((prev, offset - prev))
             prev = offset
 

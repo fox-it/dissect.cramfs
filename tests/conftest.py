@@ -32,3 +32,12 @@ def webcramfs() -> Iterator[BinaryIO]:
 @pytest.fixture
 def holecramfs() -> Iterator[BinaryIO]:
     yield from open_file_gz("_data/holecramfs.img.gz")
+
+
+@pytest.fixture
+def bigendiancramfs() -> Iterator[BinaryIO]:
+    # A big-endian image of a small tree, owned by root: ``small.txt`` (``hello\n``), ``multi.bin`` (100000 bytes of
+    # numbered 1 KiB chunks, see ``numbered_chunks`` in test_cramfs.py), ``dir/sub/nested.txt`` (``nested\n``),
+    # ``link`` (a symlink to ``dir/sub/nested.txt``) and ``dev/console`` (character device 5, 1). Created with:
+    #   mkfs.cramfs -N big <tree> <file>
+    yield from open_file_gz("_data/bigendiancramfs.img.gz")

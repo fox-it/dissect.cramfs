@@ -101,3 +101,5 @@ struct cramfs_super_block {
 """  # noqa: E501
 
 c_cramfs = cstruct().load(cramfs_def)
+# mkcramfs can also write big-endian images, which have the bitfields allocated from the most significant bit
+c_cramfs_be = cstruct(endian=">").load(cramfs_def)
