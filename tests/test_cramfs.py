@@ -5,6 +5,15 @@ from typing import BinaryIO
 from dissect.cramfs.cramfs import CramFS, c_cramfs
 
 
+def numbered_chunks(size: int) -> bytes:
+    """Return the content of ``multi.bin``: 1 KiB chunks that each start with their number."""
+    chunks = [
+        (b"chunk %05d " % i).ljust(1023, b"abcdefghijklmnopqrstuvwxyz"[i % 26 : i % 26 + 1]) + b"\n"
+        for i in range(size // 1024 + 1)
+    ]
+    return b"".join(chunks)[:size]
+
+
 def test_cramfs(cramfs: BinaryIO) -> None:
     cramfs = CramFS(cramfs)
     assert cramfs.sb.magic == c_cramfs.CRAMFS_MAGIC
@@ -124,3 +133,42 @@ def test_holecramfs(holecramfs: BinaryIO) -> None:
     assert dev_file.major == 69
     assert dev_file.minor == 69
     assert dev_file.data_offset == 0
+
+
+def test_blocksizecramfs(blocksizecramfs: BinaryIO) -> None:
+    cramfs = CramFS(blocksizecramfs)
+    assert sorted(cramfs.root.listdir().keys()) == ["dev", "dir", "link", "multi.bin", "small.txt"]
+
+    file = cramfs.get("multi.bin")
+    assert file.size == 100000
+    assert file.open().read() == numbered_chunks(100000)
+    assert len(file.blocks) == 7
+    assert cramfs.block_size == 16384
+
+    fh = file.open()
+    fh.seek(16384 * 3 + 1000)
+    assert fh.read(48) == numbered_chunks(100000)[16384 * 3 + 1000 : 16384 * 3 + 1048]
+
+    assert cramfs.get("small.txt").open().read() == b"hello\n"
+    assert cramfs.get("/dir/sub/nested.txt").open().read() == b"nested\n"
+    assert cramfs.get("link").link == "dir/sub/nested.txt"
+
+
+def test_block_size(cramfs: BinaryIO, webcramfs: BinaryIO, holecramfs: BinaryIO, blocksizecramfs: BinaryIO) -> None:
+    assert CramFS(cramfs).block_size == 4096
+    assert CramFS(webcramfs).block_size == 4096
+    # Only holes and files smaller than a block, nothing to tell the block sizes apart
+    assert CramFS(holecramfs).block_size == 4096
+
+    # The block pointers are read correctly when they are the first thing that needs the block size
+    cramfs = CramFS(blocksizecramfs)
+    file = cramfs.get("multi.bin")
+    assert len(file.blocks) == 7
+    assert file.blocks[0][0] == file.data_offset + 7 * 4
+    assert all(length > 0 for _, length in file.blocks)
+    assert cramfs.block_size == 16384
+
+    blocksizecramfs.seek(0)
+    cramfs = CramFS(blocksizecramfs, block_size=16384)
+    assert cramfs.block_size == 16384
+    assert cramfs.get("multi.bin").open().read() == numbered_chunks(100000)

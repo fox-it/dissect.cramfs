@@ -19,16 +19,22 @@ if TYPE_CHECKING:
     from collections.abc import Iterator
 
 
+# mkcramfs writes blocks of the page size of the target system, which is not recorded in the image
+BLOCK_SIZES = (4096, 8192, 16384, 32768, 65536)
+
+
 class CramFS:
     """CramFS filesystem implementation.
 
     Args:
         fh: A file-like object of the volume containing the filesystem.
+        block_size: The block size the image was created with. Detected from the file data if not given.
     """
 
-    def __init__(self, fh: BinaryIO):
+    def __init__(self, fh: BinaryIO, block_size: int | None = None):
         fh.seek(0)
         self.fh = fh
+        self._block_size = block_size
         self.sb = c_cramfs.cramfs_super_block(fh)
 
         if self.sb.magic != c_cramfs.CRAMFS_MAGIC:
@@ -37,6 +43,71 @@ class CramFS:
         self.root = self.inode((self.sb.root.offset << 2) - 12)
 
         self._read_block = lru_cache(1024)(self._read_block)
+
+    @cached_property
+    def block_size(self) -> int:
+        """Return the block size of the file data."""
+        return self._block_size or self._detect_block_size()
+
+    def _detect_block_size(self) -> int:
+        """Detect the block size from the first files that are larger than a block.
+
+        The number of block pointers of a file depends on the block size, and the first data block directly follows
+        them. Only the right block size puts the start of the first block on a zlib stream that decompresses to
+        exactly one block. Falls back to the smallest candidate if no file tells the candidates apart.
+        """
+        candidates = list(BLOCK_SIZES)
+
+        dirs = [self.root]
+        seen = {self.root.data_offset}
+        while dirs and len(candidates) > 1:
+            for entry in dirs.pop(0).listdir().values():
+                if entry.is_dir():
+                    # A damaged image could link a directory back to one of its parents
+                    if entry.data_offset not in seen:
+                        seen.add(entry.data_offset)
+                        dirs.append(entry)
+                elif entry.is_file() and entry.size > candidates[0]:
+                    if matching := [size for size in candidates if self._is_block_size(entry, size)]:
+                        candidates = matching
+
+                    if len(candidates) == 1:
+                        break
+
+        return candidates[0]
+
+    def _is_block_size(self, inode: INode, block_size: int) -> bool:
+        """Return whether the first stored data block of ``inode`` is a complete block when using ``block_size``."""
+        num_blocks = (inode.size + block_size - 1) // block_size
+        prev = inode.data_offset + num_blocks * 4
+
+        try:
+            self.fh.seek(inode.data_offset)
+            pointers = c_cramfs.uint32[num_blocks](self.fh)
+        except EOFError:
+            return False
+
+        for idx, offset in enumerate(pointers):
+            if (
+                offset & (c_cramfs.CRAMFS_FLAG_UNCOMPRESSED_BLOCK | c_cramfs.CRAMFS_FLAG_DIRECT_POINTER)
+                or offset < prev
+            ):
+                return False
+
+            if offset == prev:
+                # A hole, look at the next block
+                continue
+
+            self.fh.seek(prev)
+            obj = zlib.decompressobj()
+            try:
+                data = obj.decompress(self.fh.read(offset - prev))
+            except zlib.error:
+                return False
+
+            return obj.eof and not obj.unused_data and len(data) == min(block_size, inode.size - idx * block_size)
+
+        return False
 
     def inode(self, offset: int) -> INode:
         return INode(self, offset)
@@ -74,7 +145,7 @@ class CramFS:
         """
         if size == 0:
             # Sparse block aka hole
-            return b"\x00" * c_cramfs.CRAMFS_BLOCK_SIZE
+            return b"\x00" * self.block_size
 
         uncompressed = offset & c_cramfs.CRAMFS_FLAG_UNCOMPRESSED_BLOCK
         direct = offset & c_cramfs.CRAMFS_FLAG_DIRECT_POINTER
@@ -165,8 +236,9 @@ class INode:
         """Return a list containing pairs of starting offsets and byte lengths for each block of this inode."""
         result = []
 
+        # Determine the block size first, detecting it reads from the file handle
+        num_blocks = ((self.size + self.fs.block_size) - 1) // self.fs.block_size
         self.fs.fh.seek(self.data_offset)
-        num_blocks = ((self.size + c_cramfs.CRAMFS_BLOCK_SIZE) - 1) // c_cramfs.CRAMFS_BLOCK_SIZE
         prev = self.data_offset + num_blocks * 4
         for offset in c_cramfs.uint32[num_blocks](self.fs.fh):
             result.append((prev, offset - prev))
@@ -234,20 +306,20 @@ class INode:
 
 class BlockStream(AlignedStream):
     def __init__(self, inode: INode):
-        super().__init__(inode.size, c_cramfs.CRAMFS_BLOCK_SIZE)
+        super().__init__(inode.size, inode.fs.block_size)
         self.inode = inode
         self.blocks = self.inode.blocks
         self.num_blocks = len(self.blocks)
 
     def _read(self, offset: int, length: int) -> bytes:
         result = []
-        block_idx = offset // c_cramfs.CRAMFS_BLOCK_SIZE
+        block_idx = offset // self.inode.fs.block_size
 
         while length > 0 and block_idx < self.num_blocks:
             start, read_len = self.blocks[block_idx]
             result.append(self.inode.fs._read_block(start, read_len))
 
-            length -= c_cramfs.CRAMFS_BLOCK_SIZE
+            length -= self.inode.fs.block_size
             block_idx += 1
 
         return b"".join(result)

@@ -32,3 +32,13 @@ def webcramfs() -> Iterator[BinaryIO]:
 @pytest.fixture
 def holecramfs() -> Iterator[BinaryIO]:
     yield from open_file_gz("_data/holecramfs.img.gz")
+
+
+@pytest.fixture
+def blocksizecramfs() -> Iterator[BinaryIO]:
+    # An image with a block size of 16384 bytes, of a small tree owned by root: ``small.txt`` (``hello\n``),
+    # ``multi.bin`` (100000 bytes of numbered 1 KiB chunks, see ``numbered_chunks`` in test_cramfs.py),
+    # ``dir/sub/nested.txt`` (``nested\n``), ``link`` (a symlink to ``dir/sub/nested.txt``) and ``dev/console``
+    # (character device 5, 1). Created with:
+    #   mkfs.cramfs -b 16384 <tree> <file>
+    yield from open_file_gz("_data/blocksizecramfs.img.gz")
